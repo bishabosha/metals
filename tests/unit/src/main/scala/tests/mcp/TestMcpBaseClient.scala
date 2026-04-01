@@ -15,6 +15,14 @@ abstract class TestMcpBaseClient(implicit protected val ec: ExecutionContext) {
       params: com.fasterxml.jackson.databind.node.ObjectNode,
   ): Future[List[String]]
 
+  protected def withWorktree(
+      params: com.fasterxml.jackson.databind.node.ObjectNode,
+      worktree: Option[String],
+  ): com.fasterxml.jackson.databind.node.ObjectNode = {
+    worktree.foreach(params.put("worktree", _))
+    params
+  }
+
   def initialize(): Future[InitializeResult]
 
   def shutdown(): Future[Unit]
@@ -23,66 +31,83 @@ abstract class TestMcpBaseClient(implicit protected val ec: ExecutionContext) {
       organization: String,
       name: Option[String] = None,
       version: Option[String] = None,
+      worktree: Option[String] = None,
   ): Future[List[String]] = {
     val params = objectMapper.createObjectNode()
     params.put("organization", organization)
     name.foreach(n => params.put("name", n))
     version.foreach(v => params.put("version", v))
-    callTool("find-dep", params)
+    callTool("find-dep", withWorktree(params, worktree))
   }
 
-  def compileFile(filePath: String): Future[String] = {
+  def compileFile(
+      filePath: String,
+      worktree: Option[String] = None,
+  ): Future[String] = {
     val params = objectMapper.createObjectNode()
     params.put("fileInFocus", filePath)
-    callTool("compile-file", params).map(_.mkString)
+    callTool("compile-file", withWorktree(params, worktree)).map(_.mkString)
   }
 
-  def compileModule(module: String): Future[String] = {
+  def compileModule(
+      module: String,
+      worktree: Option[String] = None,
+  ): Future[String] = {
     val params = objectMapper.createObjectNode()
     params.put("module", module)
-    callTool("compile-module", params).map(_.mkString)
+    callTool("compile-module", withWorktree(params, worktree)).map(_.mkString)
   }
 
-  def compileFull(): Future[String] = {
+  def compileFull(worktree: Option[String] = None): Future[String] = {
     val params = objectMapper.createObjectNode()
-    callTool("compile-full", params).map(_.mkString)
+    callTool("compile-full", withWorktree(params, worktree)).map(_.mkString)
   }
 
-  def listModules(): Future[String] = {
+  def listModules(worktree: Option[String] = None): Future[String] = {
     val params = objectMapper.createObjectNode()
-    callTool("list-modules", params).map(_.mkString)
+    callTool("list-modules", withWorktree(params, worktree)).map(_.mkString)
   }
 
-  def formatFile(filePath: String): Future[String] = {
+  def formatFile(
+      filePath: String,
+      worktree: Option[String] = None,
+  ): Future[String] = {
     val params = objectMapper.createObjectNode()
     params.put("fileInFocus", filePath)
-    callTool("format-file", params).map(_.mkString)
+    callTool("format-file", withWorktree(params, worktree)).map(_.mkString)
   }
 
   def generateScalafixRule(
       ruleImplementation: String,
       description: String,
       sampleCode: Option[String] = None,
+      worktree: Option[String] = None,
   ): Future[String] = {
     val params = objectMapper.createObjectNode()
     params.put("ruleImplementation", ruleImplementation)
     params.put("description", description)
     sampleCode.foreach(code => params.put("sampleCode", code))
-    callTool("generate-scalafix-rule", params).map(_.mkString)
+    callTool("generate-scalafix-rule", withWorktree(params, worktree))
+      .map(_.mkString)
   }
 
-  def listScalafixRules(): Future[String] = {
+  def listScalafixRules(worktree: Option[String] = None): Future[String] = {
     val params = objectMapper.createObjectNode()
-    callTool("list-scalafix-rules", params).map(_.mkString)
+    callTool("list-scalafix-rules", withWorktree(params, worktree)).map(
+      _.mkString
+    )
   }
 
   def runScalafixRule(
       ruleName: String,
       filePath: Option[String] = None,
+      worktree: Option[String] = None,
   ): Future[String] = {
     val params = objectMapper.createObjectNode()
     params.put("ruleName", ruleName)
     filePath.foreach(path => params.put("fileToRunOn", path))
-    callTool("run-scalafix-rule", params).map(_.mkString)
+    callTool("run-scalafix-rule", withWorktree(params, worktree)).map(
+      _.mkString
+    )
   }
 }

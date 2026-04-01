@@ -8,6 +8,7 @@ import scala.concurrent.ExecutionContextExecutorService
 import scala.util.control.NonFatal
 
 import scala.meta.internal.metals.RecursivelyDelete
+import scala.meta.internal.metals.mcp.GlobalStandaloneMcpService
 import scala.meta.internal.metals.mcp.StandaloneMcpService
 import scala.meta.internal.metals.mcp.Transport
 import scala.meta.internal.metals.{BuildInfo => V}
@@ -32,6 +33,13 @@ class StandaloneMcpSuite extends BaseLspSuite("standalone-metals-suite") {
     Executors.newSingleThreadScheduledExecutor()
 
   private val portToUse: Int = {
+    val socket = new java.net.ServerSocket(0)
+    val port = socket.getLocalPort()
+    socket.close()
+    port
+  }
+
+  private def randomPort(): Int = {
     val socket = new java.net.ServerSocket(0)
     val port = socket.getLocalPort()
     socket.close()
@@ -113,6 +121,61 @@ class StandaloneMcpSuite extends BaseLspSuite("standalone-metals-suite") {
       )
     }
 
+  }
+
+  test("global-standalone-mcp-worktree-routing") {
+    val layout = SbtBuildLayout(
+      """|/a/src/main/scala/com/example/Hello.scala
+         |package com.example
+         |
+         |object Hello {
+         |  def main(args: Array[String]): Unit = {
+         |    println("Hello, World!")
+         |  }
+         |}
+         |""".stripMargin,
+      V.scala213,
+    )
+    val workspaceA = createWorkspace("global-standalone-a")
+    val workspaceB = createWorkspace("global-standalone-b")
+    FileLayout.fromString(layout, workspaceA)
+    FileLayout.fromString(layout, workspaceB)
+
+    val port = randomPort()
+    val service = new GlobalStandaloneMcpService(
+      port = Some(port),
+      scheduledExecutor = scheduledExecutor,
+    )
+    service.start()
+
+    val client = new TestMcpClient(s"http://localhost:$port", port)
+
+    for {
+      _ <- client.initialize()
+      missingWorktree <- client.listModules()
+      modulesA <- client.listModules(worktree = Some(workspaceA.toString))
+      modulesB <- client.listModules(worktree = Some(workspaceB.toString))
+      _ <- client.shutdown()
+    } yield {
+      try {
+        assert(
+          missingWorktree.contains("worktree"),
+          missingWorktree,
+        )
+        assert(modulesA.contains(workspaceA.filename), modulesA)
+        assert(!modulesA.contains(workspaceB.filename), modulesA)
+        assert(modulesB.contains(workspaceB.filename), modulesB)
+        assert(!modulesB.contains(workspaceA.filename), modulesB)
+      } finally {
+        service.cancel()
+        try {
+          RecursivelyDelete(workspaceA)
+          RecursivelyDelete(workspaceB)
+        } catch {
+          case NonFatal(_) =>
+        }
+      }
+    }
   }
 
 }

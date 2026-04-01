@@ -27,6 +27,7 @@ import scala.meta.internal.metals.doctor.MetalsServiceInfo
 import scala.meta.internal.metals.mcp.McpQueryEngine
 import scala.meta.internal.metals.mcp.McpSymbolSearch
 import scala.meta.internal.metals.mcp.McpTestRunner
+import scala.meta.internal.metals.mcp.McpToolContext
 import scala.meta.internal.metals.mcp.MetalsMcpServer
 import scala.meta.internal.metals.mcp.MetalsMcpStdioServer
 import scala.meta.internal.metals.mcp.ScalafixLlmRuleProvider
@@ -274,6 +275,23 @@ class ProjectMetalsLspService(
     scalaVersionSelector,
     compilations,
   )
+
+  def mcpToolContext: McpToolContext =
+    McpToolContext(
+      queryEngine,
+      folder,
+      compilations,
+      () => focusedDocument,
+      diagnostics,
+      buildTargets,
+      mcpTestRunner,
+      languageClient,
+      connectionProvider,
+      scalaVersionSelector,
+      formattingProvider,
+      scalafixLlmRuleProvider,
+      indexingPromise,
+    )
 
   def startMcpServer(): Future[Unit] =
     startMcpServer(useStdio = false)

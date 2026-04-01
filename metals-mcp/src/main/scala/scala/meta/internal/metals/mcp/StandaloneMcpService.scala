@@ -5,14 +5,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.concurrent.Await
 import scala.concurrent.ExecutionContextExecutorService
-import scala.concurrent.Future
 import scala.concurrent.duration.DurationInt
 import scala.util.control.NonFatal
 
-import scala.meta.internal.metals.MetalsEnrichments._
 import scala.meta.internal.metals._
-import scala.meta.internal.metals.clients.language.ConfiguredLanguageClient
-import scala.meta.internal.metals.doctor.HeadDoctor
+import scala.meta.internal.metals.MetalsEnrichments._
 import scala.meta.internal.metals.mcp.Transport
 import scala.meta.io.AbsolutePath
 
@@ -57,71 +54,14 @@ class StandaloneMcpService(
   )
   private val cancelables = new MutableCancelable()
   private val isCancelled = new AtomicBoolean(false)
-
-  private val time: Time = Time.system
-
-  private val clientConfig: ClientConfiguration = ClientConfiguration(
-    MetalsServerConfig.default
-  )
-
-  private val mcpClient = new ConfiguredLanguageClient(
-    new McpLanguageClient(workspace),
-    clientConfig,
-    None,
-  )
-
-  private val statusBar: StatusBar = new StatusBar(mcpClient, time)
-
-  private val timerProvider: TimerProvider = new TimerProvider(time)
-
-  private val workDoneProgress: WorkDoneProgress =
-    new WorkDoneProgress(mcpClient, time)
-
-  private val headDoctor = new HeadDoctor(
-    () => List.empty,
-    () => Future.successful(None),
-    clientConfig,
-    mcpClient,
-    isHttpEnabled = false,
-  )
-
-  private lazy val moduleStatus: ModuleStatus =
-    new ModuleStatus(
-      mcpClient,
-      () => None,
-      (path) => projectMetalsLspService,
-      clientConfig.icons(),
-    )
-
-  private val bspStatus = new BspStatus(
-    mcpClient,
-    isBspStatusProvider = false,
-  )
-
-  private val serverInputs: MetalsServerInputs =
-    MetalsServerInputs.productionConfiguration.copy(
-      initialUserConfig = initialUserConfig.getOrElse(UserConfiguration.default)
-    )
-
-  lazy val projectMetalsLspService = new ProjectMetalsLspService(
-    ec,
-    scheduledExecutor,
-    serverInputs,
-    mcpClient,
-    StandaloneMcpService.defaultInitializeParams,
-    clientConfig,
-    statusBar,
-    () => None,
-    timerProvider,
-    () => (),
+  private lazy val projectHandle = StandaloneProjectHandle.create(
     workspace,
-    None,
-    headDoctor,
-    bspStatus,
-    workDoneProgress,
-    maxScalaCliServers = 3,
-    moduleStatus,
+    scheduledExecutor,
+    initialUserConfig,
   )
+
+  lazy val projectMetalsLspService: ProjectMetalsLspService =
+    projectHandle.projectMetalsLspService
 
   /**
    * Run the MCP server. This blocks until shutdown.
@@ -149,7 +89,7 @@ class StandaloneMcpService(
     } else {
       Await.result(projectMetalsLspService.startMcpServer(), 2.minutes)
     }
-    cancelables.add(projectMetalsLspService)
+    cancelables.add(projectHandle)
 
     // Block until initialization completes (BSP connects, build targets discovered)
     Await.result(projectMetalsLspService.initialized(), 2.minutes)
@@ -158,17 +98,18 @@ class StandaloneMcpService(
     if (transport == Transport.Http) {
       val createdPort =
         McpConfig.readPort(workspace, workspace.filename, NoClient)
-      (createdPort, client) match {
-        case (_, NoClient) => // no client was set, nothing to do
-        case (Some(port), client) =>
-          McpConfig.writeConfig(
-            port,
-            workspace.filename,
-            workspace,
-            client,
-            Set.empty,
-          )
-        case (None, _) => scribe.error("No port was created")
+      if (client != NoClient) {
+        createdPort match {
+          case Some(createdPort) =>
+            McpConfig.writeConfig(
+              createdPort,
+              workspace.filename,
+              workspace,
+              client,
+              Set.empty,
+            )
+          case None => scribe.error("No port was created")
+        }
       }
     }
     scribe.info("MCP server started successfully")

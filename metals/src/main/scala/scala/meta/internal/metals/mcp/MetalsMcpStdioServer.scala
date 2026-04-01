@@ -45,6 +45,23 @@ class MetalsMcpStdioServer(
     protected val ec: ExecutionContext
 ) extends MetalsMcpTools {
 
+  override protected lazy val defaultToolContext: McpToolContext =
+    McpToolContext(
+      queryEngine,
+      projectPath,
+      compilations,
+      focusedDocument,
+      diagnostics,
+      buildTargets,
+      mcpTestRunner,
+      languageClient,
+      connectionProvider,
+      scalaVersionSelector,
+      formattingProvider,
+      scalafixLlmRuleProvider,
+      indexingPromise,
+    )
+
   def run(): Unit = {
     val transportProvider = new StdioServerTransportProvider(jsonMapper)
 

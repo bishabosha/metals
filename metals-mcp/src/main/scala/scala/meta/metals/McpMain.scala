@@ -9,11 +9,13 @@ import scala.concurrent.ExecutionContextExecutorService
 import scala.util.control.NonFatal
 
 import scala.meta.internal.metals.BuildInfo
+import scala.meta.internal.metals.Cancelable
 import scala.meta.internal.metals.ClientConfiguration
 import scala.meta.internal.metals.MetalsServerConfig
 import scala.meta.internal.metals.UserConfiguration
 import scala.meta.internal.metals.logging.MetalsLogger
 import scala.meta.internal.metals.mcp.Client
+import scala.meta.internal.metals.mcp.GlobalStandaloneMcpService
 import scala.meta.internal.metals.mcp.NoClient
 import scala.meta.internal.metals.mcp.StandaloneMcpService
 import scala.meta.internal.metals.mcp.Transport
@@ -38,6 +40,7 @@ object McpMain {
       workspace: Option[AbsolutePath] = None,
       port: Option[Int] = None,
       transport: Transport = Transport.Http,
+      global: Boolean = false,
       client: Client = NoClient,
       userConfigOverrides: Map[String, String] = Map.empty,
   )
@@ -82,7 +85,7 @@ object McpMain {
         printUsage()
         sys.exit(1)
 
-      case Right(config) if config.workspace.isEmpty =>
+      case Right(config) if !config.global && config.workspace.isEmpty =>
         System.err.println("Error: --workspace is required")
         printUsage()
         sys.exit(1)
@@ -144,6 +147,9 @@ object McpMain {
               )
           }
 
+        case "--global" :: rest =>
+          parse(rest, config.copy(global = true))
+
         case arg :: rest
             if arg
               .startsWith("--") && configKeys.contains(arg.stripPrefix("--")) =>
@@ -200,11 +206,14 @@ object McpMain {
          |
          |Usage:
          |  metals-mcp --workspace <path> [options]
+         |  metals-mcp --global [options]
          |
          |Options:
-         |  --workspace <path>      Path to the Scala project (required)
+         |  --workspace <path>      Path to the Scala project (required unless --global is used)
          |  --port <number>         HTTP port to listen on (default: auto-assign)
          |  --transport <type>      Transport type: http (default) or stdio
+         |  --global                Start one HTTP MCP server that multiplexes many worktrees.
+         |                          Every tool requires an extra `worktree` argument in this mode.
          |  --client <name>         Client to generate config for: $validClients
          |  --<key> [value]         UserConfiguration override. Use kebab-case (e.g. --java-home /path, --bloop-version 1.4.0).
          |                          For boolean options, value is optional: omit for true, or use --key true/false.
@@ -229,14 +238,14 @@ object McpMain {
          |  # Start in stdio mode for direct process integration
          |  metals-mcp --workspace /path/to/project --transport stdio
          |
+         |  # Start global HTTP mode for many worktrees
+         |  metals-mcp --global --port 8080
+         |
          |""".stripMargin
     )
   }
 
   private def runServer(config: Config): Unit = {
-    val workspace = AbsolutePath(
-      config.workspace.get.toNIO.toAbsolutePath().normalize()
-    )
     val userConfig = config.userConfigOverrides match {
       case m if m.isEmpty => None
       case overrides =>
@@ -248,6 +257,31 @@ object McpMain {
           case Right(uc) => Some(uc)
         }
     }
+
+    if (config.global && config.transport != Transport.Http) {
+      System.err.println(
+        "Error: --global is only supported with HTTP transport"
+      )
+      sys.exit(1)
+    }
+
+    if (config.global && config.client != NoClient) {
+      System.err.println(
+        "Error: --client is not supported in --global mode because config generation is workspace-specific"
+      )
+      sys.exit(1)
+    }
+
+    if (config.global && config.workspace.isDefined) {
+      System.err.println(
+        "Error: --workspace cannot be used together with --global"
+      )
+      sys.exit(1)
+    }
+
+    val workspace = config.workspace.map(ws =>
+      AbsolutePath(ws.toNIO.toAbsolutePath().normalize())
+    )
 
     // Warn about conflicting options
     if (config.transport == Transport.Stdio && config.port.isDefined) {
@@ -261,23 +295,40 @@ object McpMain {
       ExecutionContext.fromExecutorService(exec)
     val sh = Executors.newSingleThreadScheduledExecutor()
     if (config.transport == Transport.Stdio) {
-      val metalsLog = workspace.resolve(".metals/metals.log")
-      MetalsLogger.configureFileLogging(metalsLog)
+      workspace.foreach { ws =>
+        val metalsLog = ws.resolve(".metals/metals.log")
+        MetalsLogger.configureFileLogging(metalsLog)
+      }
     }
 
+    val modeDescription =
+      if (config.global) "global mode"
+      else s"workspace: ${workspace.get}"
     scribe.info(
-      s"Starting Metals MCP server ${BuildInfo.metalsVersion} for workspace: $workspace"
+      s"Starting Metals MCP server ${BuildInfo.metalsVersion} for $modeDescription"
     )
     scribe.info(s"Transport: ${config.transport}")
 
-    val service = new StandaloneMcpService(
-      workspace,
-      config.port,
-      config.transport,
-      sh,
-      config.client,
-      userConfig,
-    )(ec)
+    val (service, startAndBlock): (Cancelable, () => Unit) =
+      if (!config.global) {
+        val ws = workspace.get
+        val standalone = new StandaloneMcpService(
+          ws,
+          config.port,
+          config.transport,
+          sh,
+          config.client,
+          userConfig,
+        )(ec)
+        standalone -> (() => standalone.startAndBlock())
+      } else {
+        val global = new GlobalStandaloneMcpService(
+          config.port,
+          sh,
+          userConfig,
+        )(ec)
+        global -> (() => global.startAndBlock())
+      }
 
     Runtime.getRuntime.addShutdownHook(new Thread(() => {
       scribe.info("Shutting down Metals MCP server...")
@@ -292,7 +343,7 @@ object McpMain {
     }))
 
     try {
-      service.startAndBlock()
+      startAndBlock()
     } catch {
       case NonFatal(e) =>
         scribe.error("Fatal error in MCP server", e)
